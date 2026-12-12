@@ -8,7 +8,13 @@ if [[ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]]; then
 fi
 
 base="${GITHUB_BASE_REF:-main}"
-git fetch origin "${base}" --depth=1 2>/dev/null || git fetch origin "${base}"
+# Needs full history: a shallow base ref would hide the merge base and make
+# rev-list report every commit in the base branch's history as part of the PR.
+# (A --depth fetch would also make a full checkout shallow.)
+if [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
+  git fetch --no-tags --unshallow origin
+fi
+git fetch --no-tags origin "+refs/heads/${base}:refs/remotes/origin/${base}"
 
 missing=0
 while IFS= read -r sha; do
@@ -18,7 +24,9 @@ while IFS= read -r sha; do
     git log -1 --oneline "$sha"
     missing=1
   fi
-done < <(git rev-list "origin/${base}"..HEAD)
+# --no-merges: skips the synthetic PR merge commit (no sign-off, not part of the PR).
+# Note: this also skips any merge commits made inside the PR branch.
+done < <(git rev-list --no-merges "origin/${base}"..HEAD)
 
 if [[ "$missing" -ne 0 ]]; then
   echo ""
