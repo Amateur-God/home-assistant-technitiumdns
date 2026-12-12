@@ -44,15 +44,9 @@ from .utils import (
 )
 from .activity_analyzer import (
     SmartActivityAnalyzer,
-    _normalize_log_entry,
     analyze_batch_device_activity,
+    normalize_log_entry,
 )
-
-# Import cleanup functionality
-async def async_cleanup_orphaned_entities(hass, entry_id, current_devices):
-    """Import cleanup function from __init__.py"""
-    from . import async_cleanup_orphaned_entities as cleanup_func
-    return await cleanup_func(hass, entry_id, current_devices)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,12 +54,12 @@ _LOGGER = logging.getLogger(__name__)
 def _latest_activity_timestamp(dns_logs, ip_address):
     """Return the latest valid DNS timestamp for an analyzed device."""
     timestamps = []
+    now = datetime.now(timezone.utc)
     for log in dns_logs:
-        normalized_log = _normalize_log_entry(log)
+        normalized_log = normalize_log_entry(log)
         if not normalized_log or normalized_log["clientIpAddress"] != ip_address:
             continue
         timestamp = normalized_log["_timestamp"]
-        now = datetime.now(timestamp.tzinfo)
         if timestamp <= now + timedelta(minutes=2):
             timestamps.append(timestamp)
     return max(timestamps, default=None)
@@ -75,7 +69,7 @@ def _logs_for_current_leases(dns_logs, ip_to_lease_map):
     """Keep only valid DNS records at or after their current lease start."""
     current_logs = []
     for log in dns_logs:
-        normalized_log = _normalize_log_entry(log)
+        normalized_log = normalize_log_entry(log)
         if not normalized_log:
             continue
         lease = ip_to_lease_map.get(normalized_log["clientIpAddress"])
@@ -206,27 +200,15 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
             registered_devices.update(new_device_keys)
 
-        remove_listener = coordinator.async_add_listener(_handle_coordinator_update)
-        entry_data = hass.data[DOMAIN][entry.entry_id]
-        previous_remove_listener = entry_data.pop("device_tracker_listener", None)
-        if previous_remove_listener:
-            previous_remove_listener()
-        entry_data["device_tracker_listener"] = remove_listener
+        entry.async_on_unload(
+            coordinator.async_add_listener(_handle_coordinator_update)
+        )
 
         _LOGGER.info("TechnitiumDNS DHCP device tracker setup completed successfully: %d device trackers", len(device_trackers))
 
     except Exception as e:
         _LOGGER.error("Could not initialize TechnitiumDNS DHCP tracking: %s", e, exc_info=True)
         raise ConfigEntryNotReady from e
-
-
-async def async_unload_entry(hass, entry):
-    """Remove the DHCP coordinator listener when unloading the tracker platform."""
-    entry_data = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
-    remove_listener = entry_data.pop("device_tracker_listener", None)
-    if remove_listener:
-        remove_listener()
-    return True
 
 
 class TechnitiumDHCPCoordinator(DataUpdateCoordinator):
@@ -247,23 +229,6 @@ class TechnitiumDHCPCoordinator(DataUpdateCoordinator):
         _LOGGER.debug("Setting coordinator update interval to %s", scan_interval)
         super().__init__(hass, _LOGGER, name=f"{DOMAIN}_dhcp", update_interval=scan_interval)
         _LOGGER.info("TechnitiumDHCPCoordinator initialized successfully")
-
-    async def _cleanup_orphaned_entities(self, current_macs: set):
-        """Clean up entities for devices that no longer match current criteria."""
-        try:
-            # Get config entry ID from hass data
-            entry_id = None
-            for eid, data in self.hass.data.get(DOMAIN, {}).items():
-                if data.get("coordinators", {}).get("dhcp") == self:
-                    entry_id = eid
-                    break
-            
-            if entry_id:
-                await async_cleanup_orphaned_entities(self.hass, entry_id, current_macs)
-            else:
-                _LOGGER.warning("Could not find config entry ID for entity cleanup")
-        except Exception as e:
-            _LOGGER.error("Error during entity cleanup: %s", e, exc_info=True)
 
     async def _async_update_data(self):
         """Update data via library."""
@@ -521,7 +486,7 @@ class TechnitiumDHCPCoordinator(DataUpdateCoordinator):
                                 0,
                                 int(
                                     (
-                                        datetime.now(latest_timestamp.tzinfo)
+                                        datetime.now(timezone.utc)
                                         - latest_timestamp
                                     ).total_seconds()
                                     / 60
@@ -621,27 +586,23 @@ class TechnitiumDHCPCoordinator(DataUpdateCoordinator):
         
         # Update all leases with the results
         for ip_address, lease in ip_to_lease_map.items():
-            last_seen = last_seen_times.get(ip_address)
-            
-            if last_seen:
-                lease["last_seen"] = last_seen
+            last_seen_dt = parse_timestamp(last_seen_times.get(ip_address))
+
+            if last_seen_dt is not None:
                 # Calculate if device is stale based on time threshold
-                try:
-                    last_seen_dt = datetime.fromisoformat(last_seen.replace('Z', '+00:00'))
-                    now = datetime.now(last_seen_dt.tzinfo)
-                    minutes_since_seen = (now - last_seen_dt).total_seconds() / 60
-                    lease["is_stale"] = minutes_since_seen > self.stale_threshold_minutes
-                    lease["minutes_since_seen"] = int(minutes_since_seen)
-                    lease["activity_summary"] = f"Last seen {int(minutes_since_seen)} minutes ago"
-                except Exception as e:
-                    _LOGGER.warning("Could not parse last-seen time for DHCP client %s", ip_address)
-                    lease["is_stale"] = False
-                    lease["minutes_since_seen"] = 0
-                    lease["activity_summary"] = "Recent DHCP activity"
+                minutes_since_seen = max(
+                    0,
+                    int((datetime.now(timezone.utc) - last_seen_dt).total_seconds() / 60),
+                )
+                lease["last_seen"] = last_seen_dt.isoformat()
+                lease["is_stale"] = minutes_since_seen > self.stale_threshold_minutes
+                lease["minutes_since_seen"] = minutes_since_seen
+                lease["activity_summary"] = f"Last seen {minutes_since_seen} minutes ago"
             else:
+                # Unknown evidence stays unknown rather than a fabricated age
                 lease["last_seen"] = None
-                lease["is_stale"] = True  # No DNS activity = stale
-                lease["minutes_since_seen"] = 9999
+                lease["is_stale"] = None
+                lease["minutes_since_seen"] = None
                 lease["activity_summary"] = "No recent DNS activity"
 
 

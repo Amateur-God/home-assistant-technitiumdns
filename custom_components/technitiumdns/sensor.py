@@ -128,29 +128,16 @@ async def async_setup_entry(hass, entry, async_add_entities):
             _LOGGER.info("Setting up dynamic sensor creation for new DHCP devices")
             sensor_manager = DynamicSensorManager(hass, entry, async_add_entities, dhcp_coordinator, server_name)
             await sensor_manager.setup()
+            entry.async_on_unload(sensor_manager.cleanup)
 
             # Force immediate sensor creation if coordinator has data but initial creation failed
             if not device_sensors_created and dhcp_coordinator.data:
                 _LOGGER.info("Forcing immediate sensor creation for existing devices")
                 await sensor_manager._handle_coordinator_update()
 
-            # Store sensor manager for cleanup
-            if "sensor_manager" not in hass.data[DOMAIN][entry.entry_id]:
-                hass.data[DOMAIN][entry.entry_id]["sensor_manager"] = sensor_manager
-
     except Exception as e:
         _LOGGER.error("Could not initialize TechnitiumDNS sensor platform: %s", e, exc_info=True)
         raise ConfigEntryNotReady from e
-
-async def async_unload_entry(hass, entry):
-    """Unload sensor platform and clean up dynamic sensor manager."""
-    if sensor_manager := hass.data[DOMAIN][entry.entry_id].get(
-        "sensor_manager"
-    ):
-        sensor_manager.cleanup()
-        _LOGGER.info("Dynamic sensor manager cleaned up for entry %s", entry.entry_id)
-
-    return True
 
 class TechnitiumDNSCoordinator(DataUpdateCoordinator):
     """Class to manage fetching TechnitiumDNS data."""

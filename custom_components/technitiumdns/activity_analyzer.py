@@ -61,7 +61,7 @@ def _timestamp_from_log(log):
     return None
 
 
-def _normalize_log_entry(log):
+def normalize_log_entry(log):
     """Return a canonical analysis record, or None for malformed input."""
     if not isinstance(log, dict):
         return None
@@ -258,7 +258,7 @@ class SmartActivityAnalyzer:
         
         device_logs = []
         for log in dns_logs:
-            normalized = _normalize_log_entry(log)
+            normalized = normalize_log_entry(log)
             if normalized is None:
                 continue
 

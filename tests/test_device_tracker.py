@@ -118,7 +118,6 @@ def _coordinator(*, smart_activity=True):
         log_tracking=True,
         smart_activity=smart_activity,
     )
-    coordinator._cleanup_orphaned_entities = AsyncMock()
     return coordinator
 
 
@@ -140,7 +139,6 @@ class TestDHCPTrackerActivityStatus(unittest.IsolatedAsyncioTestCase):
         coordinator = device_tracker.TechnitiumDHCPCoordinator(
             SimpleNamespace(data={}), api, 60
         )
-        coordinator._cleanup_orphaned_entities = AsyncMock()
 
         with patch.object(device_tracker, "test_dns_logs_api", new_callable=AsyncMock) as test_api:
             coordinator.data = await coordinator._async_update_data()
@@ -495,13 +493,11 @@ class TestDHCPLeaseEligibility(unittest.IsolatedAsyncioTestCase):
         coordinator = device_tracker.TechnitiumDHCPCoordinator(
             SimpleNamespace(data={}), api, 60
         )
-        coordinator._cleanup_orphaned_entities = AsyncMock()
 
         leases = await coordinator._async_update_data()
 
         self.assertEqual(len(leases), 1)
         self.assertIsNone(leases[0]["address_status"])
-        coordinator._cleanup_orphaned_entities.assert_not_awaited()
 
     async def test_missing_status_requires_valid_future_expiry(self):
         for expiry in (None, "invalid", datetime.now(timezone.utc) - timedelta(minutes=1)):
@@ -521,6 +517,23 @@ class TestDHCPLeaseEligibility(unittest.IsolatedAsyncioTestCase):
                 )
 
                 self.assertEqual(await coordinator._async_update_data(), [])
+
+    async def test_reserved_lease_without_status_or_expiry_is_not_tracked(self):
+        lease = SimpleNamespace(
+            type="Reserved",
+            address=CLIENT_IP,
+            hardware_address=CLIENT_MAC,
+            host_name="client",
+            address_status=None,
+            lease_expires=None,
+            lease_obtained=None,
+        )
+        api = SimpleNamespace(dhcp=SimpleNamespace(leases_list=AsyncMock(return_value=[lease])))
+        coordinator = device_tracker.TechnitiumDHCPCoordinator(
+            SimpleNamespace(data={}), api, 60
+        )
+
+        self.assertEqual(await coordinator._async_update_data(), [])
 
     async def test_dynamic_and_reserved_in_use_are_trackable_only_when_unexpired(self):
         now = datetime.now(timezone.utc)
@@ -548,7 +561,6 @@ class TestDHCPLeaseEligibility(unittest.IsolatedAsyncioTestCase):
         coordinator = device_tracker.TechnitiumDHCPCoordinator(
             SimpleNamespace(data={}), api, 60
         )
-        coordinator._cleanup_orphaned_entities = AsyncMock()
 
         leases = await coordinator._async_update_data()
 
@@ -616,6 +628,52 @@ class TestBasicLastSeen(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(last_seen[CLIENT_IP], latest.isoformat())
 
+    async def test_query_window_uses_utc_z_timestamps(self):
+        with (
+            patch.object(
+                dns_logs,
+                "test_dns_logs_api",
+                new_callable=AsyncMock,
+                return_value={"available": True},
+            ),
+            patch.object(
+                dns_logs, "_query_logs", new_callable=AsyncMock, return_value=[]
+            ) as query_logs,
+        ):
+            await dns_logs.get_last_seen_for_multiple_ips(SimpleNamespace(), [CLIENT_IP])
+
+        kwargs = query_logs.await_args.kwargs
+        for key in ("start_date", "end_date"):
+            self.assertTrue(kwargs[key].endswith("Z"))
+            self.assertNotIn("+00:00", kwargs[key])
+            self.assertEqual(utils.parse_timestamp(kwargs[key]).utcoffset(), timedelta(0))
+
+    async def test_missing_last_seen_stays_unknown(self):
+        coordinator = _coordinator(smart_activity=False)
+        seen_lease = _activity_lease()
+        missing_ip = "192.168.1.26"
+        missing_lease = _activity_lease()
+        missing_lease["ip_address"] = missing_ip
+        last_seen = datetime.now(timezone.utc) - timedelta(minutes=10)
+
+        with patch.object(
+            device_tracker,
+            "get_last_seen_for_multiple_ips",
+            new_callable=AsyncMock,
+            return_value={CLIENT_IP: last_seen.isoformat()},
+        ):
+            await coordinator._perform_basic_last_seen_tracking(
+                [CLIENT_IP, missing_ip],
+                {CLIENT_IP: seen_lease, missing_ip: missing_lease},
+            )
+
+        self.assertEqual(seen_lease["last_seen"], last_seen.isoformat())
+        self.assertIn(seen_lease["minutes_since_seen"], (9, 10))
+        self.assertFalse(seen_lease["is_stale"])
+        self.assertIsNone(missing_lease["last_seen"])
+        self.assertIsNone(missing_lease["is_stale"])
+        self.assertIsNone(missing_lease["minutes_since_seen"])
+
 
 class TestDHCPTrackerLeasePresence(unittest.TestCase):
     """Tracker connectivity is the presence of the current DHCP lease."""
@@ -679,7 +737,12 @@ class TestDHCPTrackerDynamicEntities(unittest.IsolatedAsyncioTestCase):
             async_add_listener=lambda callback: callbacks.append(callback)
             or remove_listener,
         )
-        entry = SimpleNamespace(entry_id="entry", options={})
+        unload_callbacks = []
+        entry = SimpleNamespace(
+            entry_id="entry",
+            options={},
+            async_on_unload=unload_callbacks.append,
+        )
         hass = SimpleNamespace(
             data={
                 device_tracker.DOMAIN: {
@@ -720,12 +783,8 @@ class TestDHCPTrackerDynamicEntities(unittest.IsolatedAsyncioTestCase):
             "technitiumdns_device_tracker_aabbccddeeff",
         )
 
-        await device_tracker.async_unload_entry(hass, entry)
-        remove_listener.assert_called_once_with()
-        self.assertNotIn(
-            "device_tracker_listener",
-            hass.data[device_tracker.DOMAIN][entry.entry_id],
-        )
+        self.assertEqual(unload_callbacks, [remove_listener])
+        remove_listener.assert_not_called()
 
 
 class TestDynamicDHCPSensors(unittest.IsolatedAsyncioTestCase):

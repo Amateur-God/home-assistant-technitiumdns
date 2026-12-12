@@ -29,6 +29,11 @@ def _parse_timestamp(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+def _query_time(value: datetime) -> str:
+    """Format an aware UTC datetime as the ISO string the logs API expects."""
+    return value.isoformat().replace("+00:00", "Z")
+
+
 class DNSLogsUnavailableError(RuntimeError):
     """Raised when DNS logs are unavailable and the caller requests errors."""
 
@@ -79,7 +84,7 @@ async def test_dns_logs_api(client: AsyncClient) -> dict[str, Any]:
                 }
 
         first = loggers[0]
-        end_time = datetime.utcnow()
+        end_time = datetime.now(timezone.utc)
         start_time = end_time - timedelta(hours=1)
 
         page = await client.logs.query(
@@ -87,8 +92,8 @@ async def test_dns_logs_api(client: AsyncClient) -> dict[str, Any]:
             class_path=first["classPath"],
             entries_per_page=5,
             page_number=1,
-            start=start_time.isoformat() + "Z",
-            end=end_time.isoformat() + "Z",
+            start=_query_time(start_time),
+            end=_query_time(end_time),
         )
         entries = page.entries if hasattr(page, "entries") else []
         return {
@@ -159,7 +164,7 @@ async def get_last_seen_for_multiple_ips(
             raise DNSLogsUnavailableError(message)
         return {}
 
-    end_time = datetime.utcnow()
+    end_time = datetime.now(timezone.utc)
     start_time = end_time - timedelta(hours=hours_back)
 
     base_limit = 2000
@@ -169,8 +174,8 @@ async def get_last_seen_for_multiple_ips(
     try:
         entries = await _query_logs(
             client,
-            start_date=start_time.isoformat() + "Z",
-            end_date=end_time.isoformat() + "Z",
+            start_date=_query_time(start_time),
+            end_date=_query_time(end_time),
             limit=dynamic_limit,
         )
 
@@ -229,14 +234,14 @@ async def get_dns_logs_for_analysis(
             raise DNSLogsUnavailableError(message)
         return []
 
-    end_time = datetime.utcnow()
+    end_time = datetime.now(timezone.utc)
     start_time = end_time - timedelta(hours=hours_back)
 
     try:
         entries = await _query_logs(
             client,
-            start_date=start_time.isoformat() + "Z",
-            end_date=end_time.isoformat() + "Z",
+            start_date=_query_time(start_time),
+            end_date=_query_time(end_time),
             limit=5000,
         )
         _LOGGER.info("Retrieved %d DNS log entries for activity analysis", len(entries))
