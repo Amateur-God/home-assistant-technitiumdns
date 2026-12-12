@@ -126,6 +126,20 @@ class TestDHCPIPRanges(unittest.TestCase):
                     utils.should_track_ip("192.168.1.1", mode, "192.168.1.1;invalid")
                 )
 
+    def test_invalid_filter_warns_once_per_configuration(self):
+        configured_ranges = "192.168.5.1;not-an-ip"
+        with patch.object(utils._LOGGER, "warning") as warning:
+            for address in ("192.168.5.1", "192.168.5.2", "192.168.5.3"):
+                self.assertFalse(
+                    utils.should_track_ip(address, "include", configured_ranges)
+                )
+
+        filter_warnings = [
+            call for call in warning.call_args_list
+            if call.args[0].startswith("DHCP IP filter")
+        ]
+        self.assertEqual(len(filter_warnings), 1)
+
     def test_oversized_and_unknown_filters_fail_closed(self):
         self.assertFalse(
             utils.should_track_ip("10.0.0.1", "include", "10.0.0.0/8")

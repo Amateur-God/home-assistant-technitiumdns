@@ -14,6 +14,7 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 MAX_IP_RANGE_ADDRESSES = 10_000
+_WARNED_INVALID_IP_FILTERS: set[tuple[str, str]] = set()
 
 
 @dataclass(frozen=True)
@@ -185,6 +186,16 @@ def should_track_ip(ip_address: str, filter_mode: str, ip_ranges_str: str) -> bo
         or not configured_ranges.intervals
         or configured_ranges.address_count > MAX_IP_RANGE_ADDRESSES
     ):
+        filter_key = (filter_mode, ip_ranges_str)
+        if filter_key not in _WARNED_INVALID_IP_FILTERS:
+            _WARNED_INVALID_IP_FILTERS.add(filter_key)
+            _LOGGER.warning(
+                "DHCP IP filter (%s mode) is invalid: %s. No DHCP devices will be "
+                "tracked until the IP ranges are corrected in the integration options",
+                filter_mode,
+                configured_ranges.error
+                or f"more than {MAX_IP_RANGE_ADDRESSES:,} addresses configured",
+            )
         return False
 
     interval_index = bisect_right(configured_ranges.intervals, (address, 1 << 32)) - 1
