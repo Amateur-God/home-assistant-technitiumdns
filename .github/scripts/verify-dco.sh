@@ -18,7 +18,9 @@ while IFS= read -r sha; do
     git log -1 --oneline "$sha"
     missing=1
   fi
-done < <(git rev-list "origin/${base}"..HEAD)
+# --no-merges: on pull_request, HEAD is the merge commit GitHub builds to test the PR,
+# which has no sign-off and is not part of the PR.
+done < <(git rev-list --no-merges "origin/${base}"..HEAD)
 
 if [[ "$missing" -ne 0 ]]; then
   echo ""
