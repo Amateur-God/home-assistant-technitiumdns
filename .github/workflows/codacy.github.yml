@@ -55,8 +55,26 @@ jobs:
           # This will handover control about PR rejection to the GitHub side
           max-allowed-issues: 2147483647
 
-      # Upload the SARIF file generated in the previous step
-      - name: Upload SARIF results file
-        uses: github/codeql-action/upload-sarif@v3
+      # Codacy writes one SARIF run per tool into a single file. Code scanning no longer
+      # accepts several runs in one category, so give each tool its own file and category.
+      - name: Split SARIF into one run per tool
+        run: |
+          set -euo pipefail
+          mkdir -p codacy-sarif
+          n=$(jq '.runs | length' results.sarif)
+          for ((i = 0; i < n; i++)); do
+            tool=$(jq -r --argjson i "$i" '.runs[$i].tool.driver.name // "unknown"' results.sarif | tr -c 'A-Za-z0-9._-' '-')
+            file="codacy-sarif/${tool}.sarif"
+            [[ -e "$file" ]] && file="codacy-sarif/${tool}-${i}.sarif"
+            id="codacy/$(basename "$file" .sarif)/"
+            jq --argjson i "$i" --arg id "$id" \
+              '{"$schema": ."$schema", version, runs: [.runs[$i] | .automationDetails = {id: $id}]}' \
+              results.sarif > "$file"
+          done
+          ls codacy-sarif
+
+      # Upload one SARIF file per tool
+      - name: Upload SARIF results
+        uses: github/codeql-action/upload-sarif@v4
         with:
-          sarif_file: results.sarif
+          sarif_file: codacy-sarif
